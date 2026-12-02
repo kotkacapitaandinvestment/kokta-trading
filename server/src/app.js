@@ -38,6 +38,7 @@ import { requireAuth, requireRole } from './middleware/auth.js';
 import { securityHeaders, sameOriginWrites } from './middleware/security.js';
 import { isAllowedOrigin } from './lib/origins.js';
 import { memoryLimit } from './lib/rateLimit.js';
+import { pageHeaders } from './clientSite.js';
 
 export const app = express();
 app.disable('x-powered-by');
@@ -79,7 +80,8 @@ app.use('/api/push', pushRouter);
 app.use('/api/goals', goalsRouter);
 app.use('/api/public', memoryLimit('public', 120, 60e3), publicAchievementsRouter);
 // Public achievement pages with link-preview tags (see vercel.json rewrite).
-app.get('/achievement/:slug', memoryLimit('publicPage', 120, 60e3), achievementPage);
+// They're the whole app, so they carry the site's page headers (CSP, no framing).
+app.get('/achievement/:slug', pageHeaders, memoryLimit('publicPage', 120, 60e3), achievementPage);
 app.use('/api/journal', journalRouter);
 app.use('/api/checklist', checklistRouter);
 app.use('/api/settings', settingsRouter);

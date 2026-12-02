@@ -93,7 +93,7 @@ adminResearchRouter.post('/cron-token', requireRole('super_admin'), asyncHandler
 
   await saveCronToken(token, req.userId);
   await audit(req, 'research.cron_token_rotated', { targetType: 'cron_job', detail: { managed: false } });
-  res.json({ managed: false, token, url: `${url}?token=${token}`, header: `Authorization: Bearer ${token}` });
+  res.json({ managed: false, token, url, header: `Authorization: Bearer ${token}` });
 }));
 
 adminResearchRouter.get('/status', asyncHandler(async (req, res) => {

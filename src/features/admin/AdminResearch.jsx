@@ -295,8 +295,8 @@ function CronCard({ settings, cronJob, lastCronRunAt, canEdit, onRotated }) {
   const rotate = async () => {
     const warning = managed
       ? 'Kotka will update the scheduled job for you automatically.'
-      : 'The current scheduled-job link will stop working until you paste the new one into cron-job.org.';
-    if (settings.cron.configured && !(await confirmDialog({ title: 'Create a new update link?', message: warning, confirmLabel: 'Create new link' }))) return;
+      : 'The current key will stop working until you put the new header into the cron-job.org job.';
+    if (settings.cron.configured && !(await confirmDialog({ title: 'Create a new update key?', message: warning, confirmLabel: 'Create new key' }))) return;
     setBusy(true);
     setError(null);
     setResult(null);
@@ -311,14 +311,14 @@ function CronCard({ settings, cronJob, lastCronRunAt, canEdit, onRotated }) {
       setBusy(false);
     }
   };
-  const copy = async () => {
-    await navigator.clipboard.writeText(issued.url);
-    setCopied(true);
+  const copy = async (text, which) => {
+    await navigator.clipboard.writeText(text);
+    setCopied(which);
     setTimeout(() => setCopied(false), 1500);
   };
 
   const badge = managed && job ? (job.enabled ? (job.lastStatusOk || job.lastStatusCode === 0 ? 'profit' : 'warning') : 'loss') : settings.cron.configured ? 'profit' : 'warning';
-  const badgeText = managed && job ? (job.enabled ? 'Running hourly' : 'Paused on cron-job.org') : settings.cron.configured ? 'Link active' : 'Not set up';
+  const badgeText = managed && job ? (job.enabled ? 'Running hourly' : 'Paused on cron-job.org') : settings.cron.configured ? 'Key active' : 'Not set up';
 
   return (
     <Card>
@@ -350,8 +350,8 @@ function CronCard({ settings, cronJob, lastCronRunAt, canEdit, onRotated }) {
         {!managed ? (
           <>
             <ol className="list-decimal space-y-1 pl-5 text-xs text-ink-500 dark:text-ink-400">
-              <li>Create an update link below and copy it (it’s shown only once).</li>
-              <li>In cron-job.org, add a job that opens that link every 60 minutes.</li>
+              <li>Create an update key below (it’s shown only once).</li>
+              <li>In cron-job.org, add a job that opens the address every 60 minutes, and under Advanced → Headers add the header shown.</li>
             </ol>
             <p className="text-xs text-ink-400">Or add your cron-job.org key in Connected services and Kotka will set this up and keep it in sync for you.</p>
           </>
@@ -359,25 +359,28 @@ function CronCard({ settings, cronJob, lastCronRunAt, canEdit, onRotated }) {
 
         {result ? (
           <p className="rounded-lg bg-profit-50 p-3 text-xs text-profit-700 dark:bg-profit-500/10 dark:text-profit-400">
-            Done. The schedule on cron-job.org was {result.created ? 'created' : 'updated'} with the new link, so the next hourly update will use it.
+            Done. The schedule on cron-job.org was {result.created ? 'created' : 'updated'} with the new key, so the next hourly update will use it.
           </p>
         ) : null}
         {error ? <p className="rounded-lg bg-loss-50 p-3 text-xs text-loss-600 dark:bg-loss-500/10 dark:text-loss-400">{error}</p> : null}
         {issued ? (
           <div className="rounded-lg border border-accent-500/40 bg-accent-50 p-3 dark:bg-accent-900/20">
-            <p className="mb-1 text-xs font-medium text-ink-800 dark:text-ink-100">Your update link (copy it now: it won’t be shown again)</p>
-            <div className="flex items-center gap-2">
-              <code className="min-w-0 flex-1 break-all font-mono text-[11px] text-ink-800 dark:text-ink-100">{issued.url}</code>
-              <Button size="sm" variant="secondary" icon={copied ? CheckCircle2 : Copy} onClick={copy}>{copied ? 'Copied' : 'Copy'}</Button>
-            </div>
+            <p className="mb-1 text-xs font-medium text-ink-800 dark:text-ink-100">Your update key (copy it now: it won’t be shown again)</p>
+            {[['url', 'Address', issued.url], ['header', 'Header', issued.header]].map(([which, label, text]) => (
+              <div key={which} className="mt-1.5 flex items-center gap-2">
+                <span className="w-14 shrink-0 text-[11px] text-ink-500 dark:text-ink-400">{label}</span>
+                <code className="min-w-0 flex-1 break-all font-mono text-[11px] text-ink-800 dark:text-ink-100">{text}</code>
+                <Button size="sm" variant="secondary" icon={copied === which ? CheckCircle2 : Copy} onClick={() => copy(text, which)}>{copied === which ? 'Copied' : 'Copy'}</Button>
+              </div>
+            ))}
           </div>
         ) : null}
         {canEdit ? (
           <Button variant="secondary" size="sm" icon={busy ? Loader2 : KeyRound} disabled={busy} onClick={rotate}>
-            {busy ? 'Creating…' : settings.cron.configured ? 'Create a new link' : 'Create update link'}
+            {busy ? 'Creating…' : settings.cron.configured ? 'Create a new key' : 'Create update key'}
           </Button>
         ) : (
-          <p className="text-xs text-ink-400">Only a Super Admin can change the update link.</p>
+          <p className="text-xs text-ink-400">Only a Super Admin can change the update key.</p>
         )}
       </CardBody>
     </Card>

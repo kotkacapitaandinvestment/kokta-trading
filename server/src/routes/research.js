@@ -28,7 +28,7 @@ const ADMIN_ROLES = ['admin', 'super_admin'];
 researchRouter.all('/cron', asyncHandler(async (req, res) => {
   const settings = await loadSettings();
   const bearer = req.get('authorization')?.replace(/^Bearer\s+/i, '');
-  const token = bearer || req.query.token;
+  const token = bearer; // header only: a token in the address ends up in access logs
   if (!verifyCronToken(settings, token)) return res.status(401).json({ error: 'Invalid or missing research cron token.' });
 
   const jobs = [checkModelHealth({ narrativePreferred: settings.model?.trim() || undefined }).catch((err) => console.error('Model health check failed:', err))];

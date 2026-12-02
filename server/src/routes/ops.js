@@ -39,7 +39,7 @@ opsRouter.get('/status', memoryLimit('status', 60, 60e3), asyncHandler(async (re
 // hourly update). Records one sample for the status history.
 opsRouter.all('/status/probe', asyncHandler(async (req, res) => {
   const bearer = req.get('authorization')?.replace(/^Bearer\s+/i, '');
-  if (!verifyCronToken(await loadSettings(), bearer || req.query.token)) return res.status(401).json({ error: 'Invalid or missing token.' });
+  if (!verifyCronToken(await loadSettings(), bearer)) return res.status(401).json({ error: 'Invalid or missing token.' });
   const checks = await recordStatusSample();
   const down = Object.entries(checks).filter(([, v]) => v === 'down').map(([k]) => k);
   // A failing status tells the schedule something is down, so it can email.

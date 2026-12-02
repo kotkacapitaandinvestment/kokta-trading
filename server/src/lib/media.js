@@ -138,7 +138,10 @@ export async function ownedMedia(ownerId, ids) {
 
 export async function serveMedia(req, res) {
   const m = await prisma.media.findUnique({ where: { id: req.params.id } });
-  const ok = m && m.token.length === req.params.token.length && crypto.timingSafeEqual(Buffer.from(m.token), Buffer.from(req.params.token));
+  // Compared as bytes: a token with non-ASCII characters can match in
+  // characters but not in bytes, which timingSafeEqual would throw on.
+  const [want, got] = [Buffer.from(m?.token ?? ''), Buffer.from(String(req.params.token ?? ''))];
+  const ok = m && want.length === got.length && crypto.timingSafeEqual(want, got);
   if (!ok) return res.status(404).json({ error: 'Not found' });
   res.set({
     'Content-Type': m.mime,

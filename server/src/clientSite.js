@@ -20,22 +20,28 @@ function headerRules() {
   }));
 }
 
+let rules;
+// The page headers (CSP, framing, sniffing, caching) for anything this server
+// answers with a web page. Pages served by API routes, such as the public
+// achievement page, need them too, as they're answered before serveClient.
+export function pageHeaders(req, res, next) {
+  rules ??= headerRules();
+  for (const r of rules) if (r.test.test(req.path)) for (const h of r.headers) res.setHeader(h.key, h.value);
+  if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=63072000');
+  next();
+}
+
 export function serveClient(app) {
   if (!fs.existsSync(path.join(dist, 'index.html'))) {
     console.warn('No dist/index.html: build the site first (npx vite build).');
     return;
   }
-  const rules = headerRules();
   const indexHtml = fs.readFileSync(path.join(dist, 'index.html'));
 
   // Unknown API paths answer as the API does, never with the web page.
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
-  app.use((req, res, next) => {
-    for (const r of rules) if (r.test.test(req.path)) for (const h of r.headers) res.setHeader(h.key, h.value);
-    if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=63072000');
-    next();
-  });
+  app.use(pageHeaders);
   // Files that exist (hashed assets are cached for a year by the header rules).
   app.use(express.static(dist, { index: false, etag: true, cacheControl: false, setHeaders: (res, file) => {
     if (!res.getHeader('Cache-Control')) res.setHeader('Cache-Control', file.endsWith('.html') ? 'no-cache' : 'public, max-age=3600');

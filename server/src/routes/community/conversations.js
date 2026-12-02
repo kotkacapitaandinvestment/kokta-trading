@@ -5,7 +5,7 @@ import { prisma } from '../../lib/prisma.js';
 import { asyncHandler } from '../../lib/asyncHandler.js';
 import { publish, toUsers } from '../../lib/realtime.js';
 import { conversationAccess, conversationChannels, ensureMember, isPublicConversation, MANAGER_ROLES, MOD_ROLES } from '../../lib/community/access.js';
-import { userCards, userCard, relationsFor, loadPrefs, prefsFor, isStaff, USER_CARD_SELECT } from '../../lib/community/users.js';
+import { userCards, userCard, relationsFor, loadPrefs, prefsFor, isStaff, staffOutranks, USER_CARD_SELECT } from '../../lib/community/users.js';
 import { normalizeAttachments, attachmentResolver, messageView, REACTIONS, excerpt } from '../../lib/community/serialize.js';
 import { screenText, REVIEW_FLAGS } from '../../lib/community/safety.js';
 import { overLimit } from '../../lib/community/throttle.js';
@@ -432,6 +432,7 @@ conversationsRouter.delete('/conversations/:id/members/:userId', asyncHandler(as
   const a = await conversationAccess(req.params.id, req.me);
   if (!a.conv) return res.status(404).json({ error: 'We couldn’t find that. It may have been removed.' });
   if (!self && !a.canManage) return res.status(403).json({ error: 'Only admins can remove members.' });
+  if (!self && a.staffOnlyManage && !(await staffOutranks(req.me, req.params.userId))) return res.status(403).json({ error: 'You can only remove members below your role.' });
   const target = await prisma.conversationMember.findUnique({ where: { conversationId_userId: { conversationId: a.conv.id, userId: req.params.userId } } });
   if (!target) return res.status(404).json({ error: 'They’re no longer in this chat.' });
   if (!self && target.role === 'owner') return res.status(403).json({ error: "The owner can't be removed." });
@@ -606,6 +607,7 @@ conversationsRouter.delete('/messages/:id', asyncHandler(async (req, res) => {
   const a = await conversationAccess(m.conversation, req.me);
   const own = m.authorId === req.me.id;
   if (!own && !a.canModerate) return res.status(403).json({ error: 'You can only delete your own messages.' });
+  if (!own && a.staffOnlyModerate && !(await staffOutranks(req.me, m.authorId))) return res.status(403).json({ error: 'You can only remove messages from people below your role.' });
   await dropAttachedMedia(m.authorId, m.attachments);
   if (own) await prisma.message.update({ where: { id: m.id }, data: { deletedAt: new Date(), pinnedAt: null } });
   else {
@@ -643,6 +645,7 @@ conversationsRouter.post('/messages/:id/pin', asyncHandler(async (req, res) => {
   const a = await conversationAccess(m.conversation, req.me);
   const allowed = a.canModerate || (m.conversation.kind === 'dm' && a.activeMember);
   if (!allowed) return res.status(403).json({ error: 'Only admins and moderators can pin messages.' });
+  if (a.staffOnlyModerate && m.authorId !== req.me.id && !(await staffOutranks(req.me, m.authorId))) return res.status(403).json({ error: 'You can only pin or unpin messages from people below your role.' });
   const pin = req.body?.pinned !== false;
   await prisma.message.update({ where: { id: m.id }, data: { pinnedAt: pin ? new Date() : null, pinnedById: pin ? req.me.id : null } });
   const live = await liveMessage(m);

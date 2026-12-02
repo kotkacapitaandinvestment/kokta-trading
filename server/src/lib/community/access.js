@@ -42,8 +42,14 @@ export async function conversationAccess(conversationOrId, me) {
   const staff = isStaff(me);
 
   const canRead = pub || activeMember;
-  const canModerate = (activeMember && MOD_ROLES.includes(member.role)) || (staff && pub);
-  const canManage = (activeMember && MANAGER_ROLES.includes(member.role)) || (staff && pub && conv.kind !== 'dm');
+  const chatModerator = activeMember && MOD_ROLES.includes(member.role);
+  const chatManager = activeMember && MANAGER_ROLES.includes(member.role);
+  const canModerate = chatModerator || (staff && pub);
+  const canManage = chatManager || (staff && pub && conv.kind !== 'dm');
+  // When the right comes only from the platform role (not from the chat's
+  // own admins), it reaches only people that role outranks (staffOutranks).
+  const staffOnlyModerate = canModerate && !chatModerator;
+  const staffOnlyManage = canManage && !chatManager;
 
   let canSend = canRead;
   let reason = canRead ? null : 'Join this chat to read and reply.';
@@ -63,7 +69,7 @@ export async function conversationAccess(conversationOrId, me) {
       if (block) [canSend, reason] = [false, block.userId === me.id ? 'You blocked this trader. Unblock them to send messages.' : "You can't message this trader."];
     }
   }
-  return { conv, member, activeMember, canRead, canSend, canModerate, canManage, reason };
+  return { conv, member, activeMember, canRead, canSend, canModerate, canManage, staffOnlyModerate, staffOnlyManage, reason };
 }
 
 // Adds the sender to a public conversation on first message (so it shows in
