@@ -87,6 +87,7 @@ export function TwoStepSection() {
   const [step, setStep] = useState('idle'); // idle | password | scan | codes | disable
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
+  const [emailCode, setEmailCode] = useState('');
   const [setup, setSetup] = useState(null);
   const [codes, setCodes] = useState(null);
   const [state, setState] = useState(null);
@@ -97,6 +98,7 @@ export function TwoStepSection() {
     setStep('idle');
     setPassword('');
     setCode('');
+    setEmailCode('');
     setSetup(null);
     setState(null);
   };
@@ -122,9 +124,10 @@ export function TwoStepSection() {
   const confirm = (e) => {
     e.preventDefault();
     run(async () => {
-      const r = await api.post('/account/mfa/enable', { code });
+      const r = await api.post('/account/mfa/enable', { code, emailCode, emailToken: setup.emailToken });
       setCodes(r.recoveryCodes);
       setCode('');
+      setEmailCode('');
       setStep('codes');
       patchUser({ mfaEnabled: true });
     });
@@ -184,10 +187,12 @@ export function TwoStepSection() {
               </span>
             </li>
             <li>Type the 6-digit code the app now shows.</li>
+            <li>Type the 6-digit code we just emailed to {user?.email ?? 'you'}. It proves the change comes from you, not someone who only knows your password.</li>
           </ol>
           <Input label="Code from the app" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} required />
+          <Input label="Code from the email" inputMode="numeric" autoComplete="off" maxLength={6} value={emailCode} onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, ''))} required />
           <div className="flex gap-2">
-            <Button size="sm" type="submit" disabled={state?.busy || code.length !== 6}>Turn on</Button>
+            <Button size="sm" type="submit" disabled={state?.busy || code.length !== 6 || emailCode.length !== 6}>Turn on</Button>
             <Button size="sm" variant="ghost" type="button" onClick={reset}>Cancel</Button>
           </div>
         </form>

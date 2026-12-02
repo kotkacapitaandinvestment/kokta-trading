@@ -1,6 +1,6 @@
 import { prisma } from '../lib/prisma.js';
 import { loadAppSettings, supportAddress, ADMIN_ROLES } from '../lib/appSettings.js';
-import { readToken, liveSession, startSession, clearSessionCookie, pruneSessions } from '../lib/sessions.js';
+import { readToken, liveSession, clearSessionCookie, pruneSessions } from '../lib/sessions.js';
 import { memoryHit } from '../lib/rateLimit.js';
 
 export { clearSessionCookie } from '../lib/sessions.js';
@@ -41,11 +41,6 @@ async function kycBlocks(req, access) {
   return settings.kycRequired;
 }
 
-// Cookies issued before revocable sessions carry no `sid`. They are accepted
-// once (unless invalidated by a password change) and swapped for a real
-// session, so nobody is signed out by the upgrade.
-const upgraded = new Map();
-
 const ENDED = 'Your session has ended. Please sign in again.';
 
 // One row per person per day they used the app (for admin Growth), written
@@ -74,25 +69,14 @@ export function requireAuth(req, res, next) {
       clearSessionCookie(res);
       return res.status(401).json({ error: ENDED });
     }
-    if (payload.sid) {
-      const session = await liveSession(payload);
-      if (!session) {
-        clearSessionCookie(res);
-        return res.status(401).json({ error: ENDED });
-      }
-      req.sessionId = session.id;
-    } else {
-      if (access.sessionsValidAfter && payload.iat * 1000 < new Date(access.sessionsValidAfter).getTime()) {
-        clearSessionCookie(res);
-        return res.status(401).json({ error: ENDED });
-      }
-      const token = req.cookies.kotka_session;
-      if (!upgraded.has(token)) {
-        upgraded.set(token, true);
-        if (upgraded.size > 5000) upgraded.clear();
-        req.sessionId = await startSession(req, res, payload.sub);
-      }
+    // Every cookie names a revocable session. (Ones from before sessions
+    // existed have no sid; they all expired long ago and aren't accepted.)
+    const session = payload.sid ? await liveSession(payload) : null;
+    if (!session) {
+      clearSessionCookie(res);
+      return res.status(401).json({ error: ENDED });
     }
+    req.sessionId = session.id;
     req.userId = payload.sub;
     recordActivity(payload.sub);
     // From the database (cached ~60s), never the client. Usage Control uses it

@@ -79,13 +79,23 @@ export const DEVICE_COOKIE = 'kotka_device';
 const DEVICE_TTL_S = 180 * 86400;
 
 export function trustThisDevice(res, userId) {
-  const token = signPurposeToken('device', { sub: userId, d: crypto.randomBytes(12).toString('base64url') }, DEVICE_TTL_S);
+  const token = signPurposeToken('device', { sub: userId, d: crypto.randomBytes(12).toString('base64url'), t: Date.now() }, DEVICE_TTL_S);
   res.cookie(DEVICE_COOKIE, token, cookieOptions(DEVICE_TTL_S * 1000));
 }
 
 export function knownDevice(req) {
   const claim = readPurposeToken('device', req.cookies?.[DEVICE_COOKIE]);
   return claim?.sub && claim?.d ? claim : null;
+}
+
+// Is this device cookie (from knownDevice) still good for this user? Like
+// sessions, it stops counting once the password changes or the account signs
+// out everywhere (user.sessionsValidAfter), so a lost or shared device
+// doesn't keep its head start.
+export function deviceTrustedFor(claim, user) {
+  if (!claim || !user || claim.sub !== user.id) return false;
+  const issued = claim.t ?? claim.iat * 1000;
+  return !(user.sessionsValidAfter && issued < new Date(user.sessionsValidAfter).getTime());
 }
 
 const cache = new Map();

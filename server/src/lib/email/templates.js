@@ -189,6 +189,21 @@ export function newSignInEmail({ name, device, ip, support }) {
   };
 }
 
+// Turning two-step on: proof that the person doing it reads this inbox.
+export function twoStepCodeEmail({ name, code, support }) {
+  return {
+    subject: `${code} is your Kotka code`,
+    tag: 'security',
+    ...layout({
+      support,
+      title: 'Confirm two-step verification',
+      intro: `Hi ${firstName(name)}, enter this code in Kotka to finish turning on two-step verification: ${code}`,
+      paragraphs: ['It works for 15 minutes.'],
+      footnote: 'If you didn’t start this, someone may know your password. Change it straight away: that signs out every other device.',
+    }),
+  };
+}
+
 export function twoStepEmail({ name, on, support }) {
   return {
     subject: on ? 'Two-step verification is on' : 'Two-step verification was turned off',

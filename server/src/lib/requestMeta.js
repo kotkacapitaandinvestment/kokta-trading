@@ -17,6 +17,26 @@ export function clientIp(req) {
   return ip ? String(ip).trim().slice(0, 64) : null;
 }
 
+// The visitor's network, for per-visitor limits. Providers give an IPv6
+// visitor a whole /64 and they can use a fresh address from it for every
+// request, so limits key on the /64; IPv4 addresses stay as they are.
+// Records people read (sessions, audit, emails) keep the full clientIp.
+export function clientNetwork(req) {
+  return networkOf(clientIp(req));
+}
+
+export function networkOf(ip) {
+  if (!ip || !ip.includes(':')) return ip;
+  const bare = ip.split('%')[0].toLowerCase();
+  const mapped = bare.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (mapped) return mapped[1];
+  const [head, tail] = bare.split('::');
+  const front = head ? head.split(':') : [];
+  const back = tail === undefined ? null : tail ? tail.split(':') : [];
+  const groups = back === null ? front : [...front, ...Array(Math.max(0, 8 - front.length - back.length)).fill('0'), ...back];
+  return `${groups.slice(0, 4).map((g) => (parseInt(g, 16) || 0).toString(16)).join(':')}::/64`;
+}
+
 // "Chrome on macOS" from the user agent, for activity records people read.
 export function deviceName(req) {
   const ua = String(req.get('user-agent') ?? '');

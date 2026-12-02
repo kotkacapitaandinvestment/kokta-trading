@@ -5,7 +5,7 @@ import { codeAt, verifyCode, base32Encode, base32Decode, newRecoveryCodes, hashR
 import { cleanImage } from '../../src/lib/imageSafety.js';
 import { passwordProblem, needsRehash } from '../../src/lib/passwords.js';
 import { isAllowedOrigin } from '../../src/lib/origins.js';
-import { clientIp } from '../../src/lib/requestMeta.js';
+import { clientIp, networkOf } from '../../src/lib/requestMeta.js';
 
 test('TOTP matches the RFC 6238 test vector', () => {
   const secret = base32Encode(Buffer.from('12345678901234567890'));
@@ -79,4 +79,16 @@ test('the visitor IP comes from the host, not from headers a visitor can send', 
   } finally {
     for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
+});
+
+test('per-visitor limits key on the IPv6 /64, so rotating addresses inside it gains nothing', () => {
+  assert.equal(networkOf('2001:db8:85a3:1:aaaa:bbbb:cccc:1'), '2001:db8:85a3:1::/64');
+  assert.equal(networkOf('2001:db8:85a3:1:ffff:0:0:9'), '2001:db8:85a3:1::/64');
+  assert.equal(networkOf('2001:DB8:0:0::1'), '2001:db8:0:0::/64');
+  assert.equal(networkOf('2001:db8::1'), '2001:db8:0:0::/64');
+  assert.equal(networkOf('::1'), '0:0:0:0::/64');
+  assert.equal(networkOf('fe80::1%en0'), 'fe80:0:0:0::/64');
+  assert.equal(networkOf('::ffff:203.0.113.7'), '203.0.113.7');
+  assert.equal(networkOf('203.0.113.7'), '203.0.113.7');
+  assert.equal(networkOf(null), null);
 });

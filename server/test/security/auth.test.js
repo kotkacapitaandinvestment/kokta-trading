@@ -7,7 +7,9 @@ import { startServer, stopServer, makeUser, client, signIn, prisma, PASSWORD, ru
 import { codeAt, currentStep } from '../../src/lib/totp.js';
 import { issueSignupCode } from '../../src/lib/signupCodes.js';
 import { clearMemoryLimits } from '../../src/lib/rateLimit.js';
+import { captureEmails } from '../../src/lib/email/send.js';
 
+const outbox = captureEmails();
 let alice;
 before(async () => {
   await startServer();
@@ -157,20 +159,29 @@ test('someone else’s wrong guesses can’t lock you out on your own device', a
   assert.equal((await borrowed.post('/api/auth/login', { email: other.email, password: PASSWORD })).status, 429, 'someone else’s device cookie doesn’t unlock this account');
 });
 
-test('cookies from before revocable sessions still work once, then follow the new rules', async () => {
+test('a signed cookie without a session id is refused, even with the right key', async () => {
+  // Cookies from before revocable sessions (all long expired). Accepting
+  // them would turn any leak of the signing key into sign-in as anyone.
   const carol = await makeUser('Carol');
   const legacy = client();
   legacy.cookie = `kotka_session=${jwt.sign({ sub: carol.id }, process.env.JWT_SECRET, { expiresIn: '7d' })}`;
-  const first = await legacy.get('/api/auth/me');
-  assert.equal(first.status, 200);
-  const upgraded = JSON.parse(Buffer.from(legacy.cookie.split('.')[1], 'base64url'));
-  assert.ok(upgraded.sid, 'upgraded to a revocable session cookie');
-  // "Sign out everywhere" from another browser invalidates old-style cookies too.
-  const other = await signIn(carol);
-  await other.post('/api/account/sessions/revoke-others');
+  assert.equal((await legacy.get('/api/auth/me')).status, 401);
+});
+
+test('a known-device cookie stops counting after the password changes', async () => {
+  const owner = await makeUser('DeviceReset');
+  const old = client();
+  await old.post('/api/auth/login', { email: owner.email, password: PASSWORD });
+  assert.ok(old.device, 'signing in marks the device');
+  const settings = await signIn(owner);
+  const changed = await settings.post('/api/account/password', { currentPassword: PASSWORD, newPassword: `${PASSWORD}-new` });
+  assert.equal(changed.status, 200);
+  // Someone else's guesses lock the email; the old device cookie no longer gets around that.
+  const attacker = client();
+  for (let i = 0; i < 8; i++) await attacker.post('/api/auth/login', { email: owner.email, password: `wrong-${i}` });
   const stale = client();
-  stale.cookie = `kotka_session=${jwt.sign({ sub: carol.id, iat: Math.floor(Date.now() / 1000) - 60 }, process.env.JWT_SECRET, { expiresIn: '7d' })}`;
-  assert.equal((await stale.get('/api/auth/me')).status, 401);
+  stale.device = old.device;
+  assert.equal((await stale.post('/api/auth/login', { email: owner.email, password: `${PASSWORD}-new` })).status, 429);
 });
 
 test('two-step verification: code required, codes cannot be replayed, recovery codes work once', async () => {
@@ -180,7 +191,15 @@ test('two-step verification: code required, codes cannot be replayed, recovery c
   const setup = await c.post('/api/account/mfa/setup', { password: PASSWORD });
   assert.equal(setup.status, 200);
   const secret = setup.json.secret;
-  const enable = await c.post('/api/account/mfa/enable', { code: codeAt(secret, currentStep()) });
+  const { emailToken } = setup.json;
+  // Turning it on also needs the code emailed to the account: a password alone isn't enough.
+  const mail = outbox.findLast((m) => m.to === dave.email && /is your Kotka code/.test(m.subject));
+  assert.ok(mail, 'a confirmation code is emailed');
+  const emailCode = mail.subject.slice(0, 6);
+  const appCode = codeAt(secret, currentStep());
+  assert.equal((await c.post('/api/account/mfa/enable', { code: appCode })).status, 400, 'no email code');
+  assert.equal((await c.post('/api/account/mfa/enable', { code: appCode, emailToken, emailCode: emailCode === '000000' ? '111111' : '000000' })).status, 400, 'wrong email code');
+  const enable = await c.post('/api/account/mfa/enable', { code: appCode, emailToken, emailCode });
   assert.equal(enable.status, 200);
   const [recovery] = enable.json.recoveryCodes;
 

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import { impersonationError } from '../lib/community/users.js';
 import { handOverOwnership } from '../lib/community/access.js';
@@ -9,12 +10,12 @@ import { audit, auditLater } from '../lib/audit.js';
 import { initialsFor } from './auth.js';
 import { setAvatar } from '../lib/media.js';
 import { hashPassword, checkPassword, passwordProblem } from '../lib/passwords.js';
-import { listSessions, revokeSession, revokeUserSessions } from '../lib/sessions.js';
+import { listSessions, revokeSession, revokeUserSessions, signPurposeToken, readPurposeToken, trustThisDevice } from '../lib/sessions.js';
 import { encryptSecret, decryptSecret } from '../lib/crypto.js';
-import { newSecret, verifyCode, otpauthUri, newRecoveryCodes, hashRecovery } from '../lib/totp.js';
+import { newSecret, verifyCode, otpauthUri, newRecoveryCodes, hashRecovery, twoStepDailyLimitHit } from '../lib/totp.js';
 import { limit } from '../lib/rateLimit.js';
 import { waitUntil } from '@vercel/functions';
-import { sendVerification, alertPasswordChanged, alertTwoStep } from '../lib/email/notices.js';
+import { sendVerification, alertPasswordChanged, alertTwoStep, sendTwoStepCode } from '../lib/email/notices.js';
 import { subscribe, unsubscribe } from '../lib/email/inbox.js';
 import { cancelResetLinks } from '../lib/email/tokens.js';
 
@@ -62,6 +63,7 @@ accountRouter.post('/password', limit('passwordChange'), asyncHandler(async (req
   if (problem) return res.status(400).json({ error: problem });
   if (await checkPassword(newPassword, user.passwordHash)) return res.status(400).json({ error: 'Choose a password you have not used here before.' });
   await prisma.user.update({ where: { id: user.id }, data: { passwordHash: await hashPassword(newPassword), sessionsValidAfter: new Date() } });
+  trustThisDevice(res, user.id); // every other device stops being a known one; this one stays
   const signedOut = await revokeUserSessions(user.id, { except: req.sessionId });
   await cancelResetLinks(user.id);
   forgetUserAccess(user.id);
@@ -87,6 +89,7 @@ accountRouter.delete('/sessions/:id', limit('sessions'), asyncHandler(async (req
 accountRouter.post('/sessions/revoke-others', limit('sessions'), asyncHandler(async (req, res) => {
   const n = await revokeUserSessions(req.userId, { except: req.sessionId });
   await prisma.user.update({ where: { id: req.userId }, data: { sessionsValidAfter: new Date() } });
+  trustThisDevice(res, req.userId);
   await cancelResetLinks(req.userId);
   forgetUserAccess(req.userId);
   auditLater(req, 'account.sessions_revoked', { targetType: 'user', targetId: req.userId, detail: { count: n } });
@@ -94,23 +97,53 @@ accountRouter.post('/sessions/revoke-others', limit('sessions'), asyncHandler(as
 }));
 
 // ── two-step verification (authenticator app) ─────────────────────────────
-// 1. setup (password required): a new secret is stored, not yet active.
-// 2. enable: the first code from the app proves it was saved; recovery codes
-//    are shown once.
+// 1. setup (password required): a new secret is stored, not yet active, and
+//    a 6-digit code goes to the account's email.
+// 2. enable: the emailed code, plus the first code from the app to prove it
+//    was saved; recovery codes are shown once.
 // 3. disable: password and a current code (or a recovery code).
+//
+// The emailed code matters: with a stolen password alone, someone could
+// otherwise turn two-step on with their own app, lock the owner out (a
+// password reset doesn't remove two-step) and pass the money checks.
+const EMAIL_CODE_TTL_S = 15 * 60;
+
+// The code is derived from the pending secret and the setup time, so nothing
+// extra is stored and every setup gets a new one.
+function twoStepEmailCode(userId, secretCipher, issuedAt) {
+  const mac = crypto.createHmac('sha256', process.env.JWT_SECRET).update(`kotka:mfa-enable:${userId}:${secretCipher}:${issuedAt}`).digest();
+  return String(mac.readUInt32BE(0) % 1_000_000).padStart(6, '0');
+}
+
+function sameCode(a, b) {
+  const x = Buffer.from(String(a ?? ''));
+  const y = Buffer.from(String(b ?? ''));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+
 accountRouter.post('/mfa/setup', limit('mfaSetup'), asyncHandler(async (req, res) => {
   const { user, ok } = await passwordOk(req.userId, req.body?.password);
   if (!user) return res.status(401).json({ error: 'Please sign in again.' });
   if (!ok) return res.status(400).json({ error: 'Your password is incorrect.' });
   if (user.mfaEnabledAt) return res.status(409).json({ error: 'Two-step verification is already on.' });
   const secret = newSecret();
-  await prisma.user.update({ where: { id: user.id }, data: { mfaSecretCipher: encryptSecret(secret), mfaLastUsedStep: null } });
-  res.json({ secret, uri: otpauthUri(secret, user.email) });
+  const secretCipher = encryptSecret(secret);
+  await prisma.user.update({ where: { id: user.id }, data: { mfaSecretCipher: secretCipher, mfaLastUsedStep: null } });
+  const issuedAt = Date.now();
+  const sent = await sendTwoStepCode(user, twoStepEmailCode(user.id, secretCipher, issuedAt));
+  if (sent?.error) return res.status(503).json({ error: 'We couldn’t send the confirmation email just now. Please try again in a few minutes.' });
+  const emailToken = signPurposeToken('mfa-enable', { sub: user.id, t: issuedAt }, EMAIL_CODE_TTL_S);
+  res.json({ secret, uri: otpauthUri(secret, user.email), emailToken });
 }));
 
 accountRouter.post('/mfa/enable', limit('mfa'), asyncHandler(async (req, res) => {
   const user = await prisma.user.findUnique({ where: { id: req.userId } });
   if (!user?.mfaSecretCipher || user.mfaEnabledAt) return res.status(400).json({ error: 'Start the setup again.' });
+  const claim = readPurposeToken('mfa-enable', req.body?.emailToken);
+  if (!claim || claim.sub !== user.id) return res.status(400).json({ error: 'That setup has expired. Please start again.', code: 'mfa_setup_expired' });
+  if (!sameCode(String(req.body?.emailCode ?? '').replace(/\D/g, ''), twoStepEmailCode(user.id, user.mfaSecretCipher, claim.t))) {
+    return res.status(400).json({ error: 'The code from the email didn’t match. Use the newest Kotka email, or start again.' });
+  }
   const step = verifyCode(decryptSecret(user.mfaSecretCipher), req.body?.code);
   if (step === null) return res.status(400).json({ error: 'That code didn’t match. Check the time on your phone and try the newest code.' });
   const codes = newRecoveryCodes();
@@ -128,6 +161,7 @@ accountRouter.post('/mfa/disable', limit('mfa'), asyncHandler(async (req, res) =
   if (!user) return res.status(401).json({ error: 'Please sign in again.' });
   if (!user.mfaEnabledAt) return res.json({ ok: true });
   if (!ok) return res.status(400).json({ error: 'Your password is incorrect.' });
+  if (await twoStepDailyLimitHit(user.id)) return res.status(429).json({ error: 'Too many codes tried today. Please try again tomorrow, or contact support.', code: 'rate_limited' });
   const code = String(req.body?.code ?? '').trim();
   const good = verifyCode(decryptSecret(user.mfaSecretCipher), code, { lastUsedStep: user.mfaLastUsedStep }) !== null || user.mfaRecoveryHashes.includes(hashRecovery(code));
   if (!good) return res.status(400).json({ error: 'That code didn’t work.' });

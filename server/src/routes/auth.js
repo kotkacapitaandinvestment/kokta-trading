@@ -8,10 +8,10 @@ import { asyncHandler } from '../lib/asyncHandler.js';
 import { auditLater } from '../lib/audit.js';
 import { loadAppSettings, supportAddress } from '../lib/appSettings.js';
 import { reserveLoginAttempt, releaseLoginAttempt, signupBlocked, recordAttempt } from '../lib/authThrottle.js';
-import { startSession, revokeSession, readToken, hashSid, signPurposeToken, readPurposeToken, trustThisDevice, knownDevice } from '../lib/sessions.js';
+import { startSession, revokeSession, readToken, hashSid, signPurposeToken, readPurposeToken, trustThisDevice, knownDevice, deviceTrustedFor } from '../lib/sessions.js';
 import { hashPassword, checkPassword, needsRehash, passwordProblem, MAX_LENGTH } from '../lib/passwords.js';
 import { decryptSecret } from '../lib/crypto.js';
-import { verifyCode, hashRecovery } from '../lib/totp.js';
+import { verifyCode, hashRecovery, twoStepDailyLimitHit } from '../lib/totp.js';
 import { hit, LIMITS } from '../lib/rateLimit.js';
 import { waitUntil } from '@vercel/functions';
 import { sendWelcome, sendPasswordReset, alertPasswordChanged, alertIfNewDevice, emailDomainAcceptsMail, sendSignupCode, sendAccountExists } from '../lib/email/notices.js';
@@ -19,7 +19,7 @@ import { issueSignupCode, useSignupCode } from '../lib/signupCodes.js';
 import { consumeEmailToken, peekEmailToken, cancelResetLinks } from '../lib/email/tokens.js';
 import { subscribe } from '../lib/email/inbox.js';
 import { revokeUserSessions } from '../lib/sessions.js';
-import { clientIp } from '../lib/requestMeta.js';
+import { clientNetwork } from '../lib/requestMeta.js';
 import { forgetUserAccess } from '../middleware/auth.js';
 
 export const authRouter = Router();
@@ -151,7 +151,7 @@ authRouter.post('/login', asyncHandler(async (req, res) => {
   // On a device this account already signs in from, only that device's own
   // attempts count; elsewhere, failures per email and per network do.
   const device = knownDevice(req);
-  const trusted = device ? (await prisma.user.findUnique({ where: { email }, select: { id: true } }))?.id === device.sub : false;
+  const trusted = device ? deviceTrustedFor(device, await prisma.user.findUnique({ where: { email }, select: { id: true, sessionsValidAfter: true } })) : false;
   const attempt = trusted ? { blocked: await hit(`login-device:${device.d}`, 20, 15 * 60e3), id: null } : await reserveLoginAttempt(req, email);
   if (attempt.blocked) {
     auditLater(req, 'auth.sign_in_blocked', { actor: { id: null, email }, detail: { reason: 'Too many attempts', knownDevice: trusted } });
@@ -196,6 +196,7 @@ authRouter.post('/login/mfa', asyncHandler(async (req, res) => {
 
   const user = await prisma.user.findUnique({ where: { id: claim.sub }, include: PUBLIC_USER_INCLUDE });
   if (!user || user.status !== 'active' || !user.mfaEnabledAt || !user.mfaSecretCipher) return res.status(401).json({ error: 'Please sign in again.', code: 'mfa_expired' });
+  if (await twoStepDailyLimitHit(user.id)) return res.status(429).json({ error: TOO_MANY });
 
   const code = String(req.body?.code ?? '').trim();
   const step = verifyCode(decryptSecret(user.mfaSecretCipher), code, { lastUsedStep: user.mfaLastUsedStep });
@@ -228,7 +229,7 @@ authRouter.post('/password-reset', asyncHandler(async (req, res) => {
   const email = normalizeEmail(req.body?.email);
   if (!isEmail(email)) return res.status(400).json({ error: 'Enter the email address you signed up with.' });
   // Per network as well as per email, both kept in the database (so they hold across servers).
-  if ((await hit(`reset-ip:${clientIp(req) ?? 'unknown'}`, 10, 3600e3)) || (await hit(`reset:${email}`, 3, 3600e3))) {
+  if ((await hit(`reset-ip:${clientNetwork(req) ?? 'unknown'}`, 10, 3600e3)) || (await hit(`reset:${email}`, 3, 3600e3))) {
     return res.status(429).json({ error: 'We’ve sent a few reset emails already. Please check your inbox (and spam), or try again in an hour.' });
   }
   const user = await prisma.user.findUnique({ where: { email }, select: { id: true, name: true, email: true, status: true } });

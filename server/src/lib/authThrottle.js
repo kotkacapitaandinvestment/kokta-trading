@@ -2,7 +2,7 @@
 // so limits hold across serverless instances.
 
 import { prisma } from './prisma.js';
-import { clientIp } from './requestMeta.js';
+import { clientNetwork } from './requestMeta.js';
 
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_PER_EMAIL = 8;
@@ -24,7 +24,7 @@ function prune() {
 // A right password then removes it (releaseLoginAttempt). Returns
 // { blocked, id }.
 export async function reserveLoginAttempt(req, email) {
-  const ip = clientIp(req);
+  const ip = clientNetwork(req);
   const since = new Date(Date.now() - LOGIN_WINDOW_MS);
   prune();
   return prisma.$transaction(async (tx) => {
@@ -43,7 +43,7 @@ export async function releaseLoginAttempt(id) {
 }
 
 export async function signupBlocked(req) {
-  const ip = clientIp(req);
+  const ip = clientNetwork(req);
   if (!ip) return false;
   const since = new Date(Date.now() - SIGNUP_WINDOW_MS);
   return (await prisma.authAttempt.count({ where: { kind: 'signup', ip, createdAt: { gte: since } } })) >= SIGNUP_MAX_PER_IP;
@@ -52,6 +52,6 @@ export async function signupBlocked(req) {
 export async function recordAttempt(req, kind, email, success) {
   prune();
   await prisma.authAttempt
-    .create({ data: { kind, email: email || null, ip: clientIp(req), success } })
+    .create({ data: { kind, email: email || null, ip: clientNetwork(req), success } })
     .catch((err) => console.error('AuthAttempt write failed:', err));
 }

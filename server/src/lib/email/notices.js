@@ -10,7 +10,8 @@ import { CONTACT } from '../contact.js';
 import { deviceName, clientIp } from '../requestMeta.js';
 import { sendEmail } from './send.js';
 import { createEmailToken } from './tokens.js';
-import { welcomeEmail, verifyEmail, passwordResetEmail, passwordChangedEmail, newSignInEmail, twoStepEmail, signupCodeEmail, accountExistsEmail } from './templates.js';
+import { welcomeEmail, verifyEmail, passwordResetEmail, passwordChangedEmail, newSignInEmail, twoStepEmail, twoStepCodeEmail, signupCodeEmail, accountExistsEmail } from './templates.js';
+import { knownDevice, deviceTrustedFor } from '../sessions.js';
 
 // Replies go to support (the welcome email's go to hello@), and every
 // email's footer names the support address.
@@ -52,15 +53,20 @@ export function alertTwoStep(user, on) {
   return send(user, (support) => twoStepEmail({ name: user.name, on, support }));
 }
 
-// A sign-in from a device not seen on this account in the last 90 days.
-// Only once there is some history, so nobody gets an alert for every
-// device the first time sessions are recorded.
+export function sendTwoStepCode(user, code) {
+  return send(user, (support) => twoStepCodeEmail({ name: user.name, code, support }));
+}
+
+// A sign-in from a browser that isn't a known device of this account (its
+// signed device cookie, which a stranger can't copy the way they can copy a
+// browser name). Only once there is some history in the last 90 days, so a
+// brand-new account isn't alerted about its own first sign-ins.
 export async function alertIfNewDevice(user, req, sessionId) {
-  const device = deviceName(req);
+  if (deviceTrustedFor(knownDevice(req), user)) return null;
   const since = new Date(Date.now() - 90 * 86400e3);
-  const history = await prisma.session.findMany({ where: { userId: user.id, id: { not: sessionId }, createdAt: { gte: since } }, select: { device: true }, take: 200 });
-  if (!history.length || history.some((s) => s.device === device)) return null;
-  return send(user, (support) => newSignInEmail({ name: user.name, device, ip: clientIp(req), support }));
+  const history = await prisma.session.count({ where: { userId: user.id, id: { not: sessionId }, createdAt: { gte: since } } });
+  if (!history) return null;
+  return send(user, (support) => newSignInEmail({ name: user.name, device: deviceName(req), ip: clientIp(req), support }));
 }
 
 // Does the address's domain accept email? Refuses only when the domain

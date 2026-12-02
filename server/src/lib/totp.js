@@ -82,6 +82,12 @@ export function newRecoveryCodes(n = 10) {
 }
 export const hashRecovery = (code) => crypto.createHash('sha256').update(String(code).trim().toLowerCase().replace(/\s+/g, '')).digest('hex');
 
+// One daily allowance for authenticator codes, shared by signing in, money
+// actions and turning two-step off, on top of each one's 15-minute limit.
+// Without it a stolen session could try about 1,500 codes a day, and with
+// three codes valid at any moment one would eventually get through.
+export const twoStepDailyLimitHit = (userId) => hit(`mfa-day:${userId}`, 30, 24 * 3600e3);
+
 // A fresh authenticator code for a money action (withdrawals, payout
 // details). Only the app's 6-digit code counts here, not recovery codes, and
 // each code works once. Returns null when it's good, or { status, error, code }.
@@ -93,6 +99,7 @@ export async function confirmWithTwoStep(userId, rawCode) {
   // Its own budget, separate from sign-in, so a busy day of payouts can't lock anyone out of signing in.
   if (await hit(`mfa-money:${user.id}`, 10, 15 * 60e3)) return { status: 429, code: 'rate_limited', error: 'Too many codes tried. Please wait a few minutes and try again.' };
   if (!String(rawCode ?? '').trim()) return { status: 400, code: 'two_step_code', error: 'Enter the 6-digit code from your authenticator app.' };
+  if (await twoStepDailyLimitHit(user.id)) return { status: 429, code: 'rate_limited', error: 'Too many codes tried today. Please try again tomorrow, or contact support.' };
   const step = verifyCode(decryptSecret(user.mfaSecretCipher), rawCode, { lastUsedStep: user.mfaLastUsedStep });
   if (step !== null) {
     const used = await prisma.user.updateMany({ where: { id: user.id, OR: [{ mfaLastUsedStep: null }, { mfaLastUsedStep: { lt: step } }] }, data: { mfaLastUsedStep: step } });

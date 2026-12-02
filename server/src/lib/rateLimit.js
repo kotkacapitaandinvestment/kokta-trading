@@ -9,7 +9,7 @@
 //   free, and backed by Vercel's and Cloudflare's own flood protection.
 
 import { prisma } from './prisma.js';
-import { clientIp } from './requestMeta.js';
+import { clientNetwork } from './requestMeta.js';
 
 const RETAIN_MS = 2 * 24 * 3600e3;
 
@@ -81,7 +81,7 @@ export function limit(name, { message = TOO_FAST, key } = {}) {
   const [max, windowMs] = LIMITS[name];
   return async (req, res, next) => {
     try {
-      const who = key ? key(req) : req.userId ?? `ip:${clientIp(req) ?? 'unknown'}`;
+      const who = key ? key(req) : req.userId ?? `ip:${clientNetwork(req) ?? 'unknown'}`;
       if (await hit(`${name}:${who}`, max, windowMs)) return res.status(429).json({ error: message, code: 'rate_limited' });
       next();
     } catch (err) {
@@ -110,6 +110,6 @@ export function clearMemoryLimits() {
   buckets.clear();
 }
 
-export function memoryLimit(name, max, windowMs, keyFn = (req) => clientIp(req) ?? 'unknown') {
+export function memoryLimit(name, max, windowMs, keyFn = (req) => clientNetwork(req) ?? 'unknown') {
   return (req, res, next) => (memoryHit(`${name}:${keyFn(req)}`, max, windowMs) ? res.status(429).json({ error: TOO_FAST, code: 'rate_limited' }) : next());
 }

@@ -101,21 +101,30 @@ test('reset emails are rate-limited per address, and per network across servers'
   await prisma.rateLimitHit.deleteMany({ where: { key: { startsWith: 'reset-ip:' } } });
 });
 
-test('a sign-in from a new device triggers an alert; the same device does not', async () => {
+test('a sign-in from a new browser triggers an alert; a known device does not, and a copied browser name is not enough', async () => {
   const u = await makeUser('Traveller');
   const base = await startServer();
-  const login = (ua) => fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': ua }, body: JSON.stringify({ email: u.email, password: PASSWORD }) });
+  // Returns the browser's device cookie, as a browser would keep it.
+  const login = async (ua, device) => {
+    const r = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': ua, ...(device ? { Cookie: device } : {}) }, body: JSON.stringify({ email: u.email, password: PASSWORD }) });
+    return /kotka_device=[^;]+/.exec(r.headers.get('set-cookie') ?? '')?.[0];
+  };
+  const alerts = () => mailsTo(u.email).filter((m) => /New sign-in/.test(m.subject));
   const mac = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 Chrome/128.0 Safari/537.36';
   const android = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/128.0 Mobile Safari/537.36';
-  await login(mac);
-  await login(mac);
+  const device = await login(mac); // the account's first sign-in: nothing to compare with yet
+  assert.ok(device);
+  await login(mac, device); // the same browser, with its device cookie
   await wait();
-  assert.equal(mailsTo(u.email).filter((m) => /New sign-in/.test(m.subject)).length, 0);
+  assert.equal(alerts().length, 0);
   await login(android);
   await mailFor(u.email, (m) => /New sign-in/.test(m.subject));
-  const alerts = mailsTo(u.email).filter((m) => /New sign-in/.test(m.subject));
-  assert.equal(alerts.length, 1);
-  assert.match(alerts[0].text, /Chrome on Android/);
+  assert.equal(alerts().length, 1);
+  assert.match(alerts()[0].text, /Chrome on Android/);
+  // Someone else claiming to be "Chrome on macOS" doesn't have the device cookie.
+  await login(mac);
+  for (let i = 0; i < 40 && alerts().length < 2; i++) await wait();
+  assert.equal(alerts().length, 2);
 });
 
 test('newsletter is opt-in and the choice is saved', async () => {
