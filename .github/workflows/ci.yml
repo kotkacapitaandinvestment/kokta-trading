@@ -1,7 +1,6 @@
 # Every push and pull request: build the app, check dependencies for known
-# high-risk vulnerabilities, and run the security test suite against the
-# Neon test branch (never production). Work reaches production only after a
-# Vercel preview of the branch has passed these checks and been tested.
+# high-risk vulnerabilities, and run the security test suite against a fresh
+# Postgres made for this run (never production, and no shared test database).
 name: CI
 
 # Pushes run on main and preview only; other branches (Dependabot's) run once,
@@ -35,22 +34,26 @@ jobs:
   security-tests:
     name: Security tests (test database)
     needs: build
-    # GitHub doesn't give Dependabot the test-database secrets, so its pull
-    # requests get build and audit only. An upgrade gets the full suite when
-    # it goes through the preview branch.
-    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 75
-    # One run at a time: the suite shares one test database.
-    concurrency:
-      group: test-database
-      cancel-in-progress: false
+    timeout-minutes: 45
+    # Postgres 17, like production (Supabase), thrown away after the run.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: kotka_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     env:
       KOTKA_TEST_DB: '1'
       NODE_ENV: test
-      DATABASE_URL: ${{ secrets.TEST_DATABASE_URL }}
-      JWT_SECRET: ${{ secrets.TEST_JWT_SECRET }}
-      ENCRYPTION_KEY: ${{ secrets.TEST_ENCRYPTION_KEY }}
+      DATABASE_URL: postgresql://postgres:ci-only@localhost:5432/kotka_test
+      PGPASSWORD: ci-only
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -60,7 +63,21 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - name: Refuse to run against production
         run: |
-          case "$DATABASE_URL" in *sqdpcobiyhgikufdzsmt*|*ep-old-snow-axm62xcb*) echo "DATABASE_URL is production"; exit 1;; "") echo "TEST_DATABASE_URL is not set"; exit 1;; esac
+          case "$DATABASE_URL" in *sqdpcobiyhgikufdzsmt*|*ep-old-snow-axm62xcb*) echo "DATABASE_URL is production"; exit 1;; "") echo "DATABASE_URL is not set"; exit 1;; esac
+      - name: Keys for this run only
+        run: |
+          echo "JWT_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+          echo "ENCRYPTION_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+      # Supabase's API roles and its default grants on new tables, so the
+      # migration that locks them out is tested the way production runs it.
+      - name: Set the database up like Supabase
+        run: |
+          psql -h localhost -U postgres -d kotka_test -v ON_ERROR_STOP=1 -c "
+            CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS;
+            GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+            ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role;
+            ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated, service_role;
+            ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO anon, authenticated, service_role;"
       - run: npm ci
         working-directory: server
       - run: npx prisma generate

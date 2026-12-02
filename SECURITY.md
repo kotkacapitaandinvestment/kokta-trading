@@ -10,12 +10,15 @@ Email support@kotkafinance.online with "Security" in the subject. Include what y
 
 - **Passwords** are hashed with bcrypt at cost 12 (`server/src/lib/passwords.js`). Older, cheaper hashes are upgraded automatically at the next sign-in. New passwords must be at least 8 characters, must not be a commonly breached password, and must not be built from the person's email or name.
 - **Sign-in** always takes the same time and returns the same message whether or not the email exists.
-- **Brute force:** failed sign-ins are counted per email and per IP in the database (`AuthAttempt`). After 8 failures for one email in 15 minutes (or 40 from one IP), sign-in pauses. Sign-ups are limited per IP per hour.
+- **Brute force:** failed sign-ins are counted per email and per network in the database (`AuthAttempt`). After 8 failures for one email in 15 minutes (or 40 from one network), sign-in pauses. Sign-ups are limited per network per hour. A network is the IPv4 address, or the IPv6 /64, since one visitor can use any address in their /64 (`clientNetwork` in `lib/requestMeta.js`).
+- **Known devices:** a browser that signed in keeps a signed 180-day cookie. Lockouts caused by someone else's guesses don't apply on it. It stops counting after a password change, a reset or "sign out everywhere".
 - **Two-step verification** (optional, strongly recommended for staff) uses an authenticator app (TOTP, RFC 6238). It lives in `server/src/lib/totp.js` and `server/src/routes/account.js`.
   - The secret is stored encrypted.
   - Each code works once: the last-used time step is recorded and updated atomically.
   - 10 single-use recovery codes are shown once and stored hashed.
   - After the password step, the server issues a 5-minute challenge token. It is signed with a key derived only for that purpose, so it can never be used as a session.
+  - Turning it on needs the password, a code emailed to the account and a code from the app. Someone who only has the password can't turn it on with their own app to lock the owner out or pass the money checks.
+  - Each account gets 30 code attempts a day across sign-in, money actions and turning it off, on top of the 15-minute limits.
 - **Password reset by email** (`server/src/routes/auth.js`, `server/src/lib/email/`):
   - "Forgot password?" emails a single-use link that works for 30 minutes.
   - The token exists only in the email; the database stores its SHA-256 hash. Asking again cancels older links.
@@ -24,7 +27,7 @@ Email support@kotkafinance.online with "Security" in the subject. Include what y
   - The new password must meet the usual rules; a weak one is refused without using up the link.
   - A successful reset changes the password, confirms the email and signs out every session, then emails the owner. Two-step verification still applies at the next sign-in.
 - **Email confirmation:** sign-up sends a welcome email with a 48-hour single-use confirmation link (stored hashed). Unconfirmed accounts see a reminder, with a rate-limited resend. Sign-up also refuses addresses whose domain can't receive email (DNS check; any lookup error lets the sign-up through).
-- **Security alerts** are emailed on: a sign-in from a device not seen on the account in the last 90 days, a password change or reset, and two-step verification being turned on or off.
+- **Security alerts** are emailed on: a sign-in from a browser without this account's known-device cookie (once the account has some sign-in history), a password change or reset, and two-step verification being turned on or off.
 - **Email delivery:** account emails come from `no-reply@kotkafinance.online` through Resend (domain verified, with SPF/DKIM handled by Resend). INBOX Notify is the backup. Emails contain no tracking pixels or remote images, and every value in them is escaped. The INBOX API only signs in with the INBOX account email and password; they are stored encrypted in Connected services like every other key.
 - **Newsletter:** opt-in only (unticked at sign-up, switchable in Settings). Opted-in addresses are added to the INBOX list chosen in Connected services and removed when someone opts out or deletes their account.
 
@@ -211,26 +214,31 @@ Passwords, tokens and keys are never logged.
 - usage limits: periods, most restrictive wins, overrides, resets, pauses, idempotency, concurrency and admin rights (`usage.test.js`, using a local stand-in for the NVIDIA API);
 - the check that every route requires sign-in.
 
-They create and delete their own data. **They refuse to run against production**: they need `KOTKA_TEST_DB=1` and a `DATABASE_URL` for a separate database, such as a Neon branch.
+They create and delete their own data. **They refuse to run against production**: they need `KOTKA_TEST_DB=1` and a `DATABASE_URL` for a separate, throwaway Postgres 17. CI starts a fresh one for every run, set up with Supabase's `anon` and `authenticated` roles. Locally, any Postgres 17 works (for example the `embedded-postgres` npm package).
 
 ```
 cd server
-KOTKA_TEST_DB=1 DATABASE_URL="<test branch url>" npm run test:security
+KOTKA_TEST_DB=1 DATABASE_URL="<local test database url>" npm run test:security
 npm run test:unit   # no database needed
 ```
 
-Never run `prisma migrate dev`, `migrate reset`, `db push` or `migrate diff --shadow-database-url` against the production database. Apply schema changes to production only with `prisma migrate deploy`, after testing them on a branch.
+Never run `prisma migrate dev`, `migrate reset`, `db push` or `migrate diff --shadow-database-url` against the production database. Apply schema changes to production only with `prisma migrate deploy`, after testing them on a test database and taking a `pg_dump` backup.
+
+## Database (Supabase)
+
+Kotka's server is the only thing that talks to the database, as the role that owns the tables. Supabase also offers its own web API to the public schema, for the `anon` and `authenticated` roles; Kotka doesn't use it, so it is closed (migration `20261203000000_lock_data_api`): row-level security is on for every table with no policies, and those roles hold no rights on tables or sequences, now or later.
+
+**A migration that creates a table must also run `ALTER TABLE "<name>" ENABLE ROW LEVEL SECURITY;`.** `database.test.js` fails otherwise.
 
 ## Incident response
 
 1. **Contain:** suspend affected accounts (Admin → Users). This signs them out everywhere. Or switch off the affected connected service.
-2. **Rotate:** replace any exposed secret. For the database password, `JWT_SECRET` or `ENCRYPTION_KEY`, update Vercel and the local `.env` files together. Rotating `JWT_SECRET` signs everyone out; rotating `ENCRYPTION_KEY` requires re-entering connected-service keys.
-3. **Investigate** with the Audit Log (Admin → Audit Log, per person or by security events) and Vercel logs.
-4. **Recover data:** Neon keeps point-in-time history (6 hours on the Free plan). Restore the production branch to a time before the incident. The current state is kept as a branch automatically.
+2. **Rotate:** replace any exposed secret. For the database password, `JWT_SECRET` or `ENCRYPTION_KEY`, update Render and the local `.env` files together. Rotating `JWT_SECRET` signs everyone out; rotating `ENCRYPTION_KEY` requires re-entering connected-service keys.
+3. **Investigate** with the Audit Log (Admin → Audit Log, per person or by security events), Render logs and Supabase's API logs.
+4. **Recover data:** restore the latest `pg_dump` backup (Supabase's Free plan has no point-in-time recovery).
 5. **Tell affected users** what happened and what they should do.
 
 ## Infrastructure notes
 
-- Vercel preview deployments sit behind Vercel login, but currently share the production database and secrets. Give previews their own Neon branch and secrets.
 - The app connects as the database owner role. A separate least-privileged role for the app is recommended.
-- Neon history on the Free plan is 6 hours. A paid plan (7–30 days) or regular `pg_dump` backups are recommended, with a restore tested periodically.
+- Supabase's Free plan has no point-in-time recovery. Regular `pg_dump` backups are recommended, with a restore tested periodically.
