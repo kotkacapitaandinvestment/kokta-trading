@@ -2,13 +2,14 @@
 //
 // SAFETY: these tests create and delete their own accounts and data. They
 // refuse to run unless KOTKA_TEST_DB=1 and DATABASE_URL points at a test
-// database (a Neon branch), never the production endpoint.
+// database, never production (Supabase project sqdpcobiyhgikufdzsmt, or the
+// retired Neon endpoint).
 
 import 'dotenv/config';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 
-const PRODUCTION_HOSTS = ['ep-old-snow-axm62xcb'];
+const PRODUCTION_HOSTS = ['sqdpcobiyhgikufdzsmt', 'ep-old-snow-axm62xcb'];
 const url = process.env.DATABASE_URL ?? '';
 if (process.env.KOTKA_TEST_DB !== '1' || !url || PRODUCTION_HOSTS.some((h) => url.includes(h))) {
   throw new Error('Security tests only run against a test database: set KOTKA_TEST_DB=1 and a non-production DATABASE_URL.');

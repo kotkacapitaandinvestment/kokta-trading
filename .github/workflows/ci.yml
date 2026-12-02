@@ -60,7 +60,7 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - name: Refuse to run against production
         run: |
-          case "$DATABASE_URL" in *ep-old-snow-axm62xcb*) echo "DATABASE_URL is production"; exit 1;; "") echo "TEST_DATABASE_URL is not set"; exit 1;; esac
+          case "$DATABASE_URL" in *sqdpcobiyhgikufdzsmt*|*ep-old-snow-axm62xcb*) echo "DATABASE_URL is production"; exit 1;; "") echo "TEST_DATABASE_URL is not set"; exit 1;; esac
       - run: npm ci
         working-directory: server
       - run: npx prisma generate
